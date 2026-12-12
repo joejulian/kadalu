@@ -5356,15 +5356,27 @@ def test_storage_upgrade_preflights_every_pool_before_first_server_apply(
     assert deployments == []
 
 
-def test_server_bricks_are_applied_and_waited_one_at_a_time(monkeypatch):
+@pytest.mark.parametrize("override_enabled", [False, True])
+def test_server_bricks_are_applied_and_waited_one_at_a_time(
+        monkeypatch, override_enabled):
     operator = _load_operator(monkeypatch)
     events = []
     rendered_name = None
+    common = {"requests": {"cpu": "1", "memory": "256Mi"},
+              "limits": {"cpu": "1", "memory": "2Gi"}}
+    override = {"requests": {"cpu": "1", "memory": "2Gi"},
+                "limits": {"cpu": "1", "memory": "2Gi"}}
+    operator.COMPONENT_CONFIG["server_resources"] = common
+    operator.COMPONENT_CONFIG["server_resource_overrides"] = (
+        {f"server-{POOL_NAME}-1": override} if override_enabled else {}
+    )
+    rendered_resources = []
 
     def render(_filename, **values):
         nonlocal rendered_name
         rendered_name = values["serverpod_name"]
         events.append(("render", rendered_name))
+        rendered_resources.append(deepcopy(values["server_resources"]))
 
     def execute(*_command):
         events.append(("apply", rendered_name))
@@ -5405,6 +5417,9 @@ def test_server_bricks_are_applied_and_waited_one_at_a_time(monkeypatch):
         ("render", f"server-{POOL_NAME}-2"),
         ("apply", f"server-{POOL_NAME}-2"),
         ("wait", f"server-{POOL_NAME}-2"),
+    ]
+    assert rendered_resources == [
+        common, override if override_enabled else common, common,
     ]
 
 
@@ -10566,3 +10581,40 @@ def test_csi_resource_container_typo_is_rejected(monkeypatch):
     ))
     with pytest.raises(ValueError, match="container names"):
         operator.read_component_configuration(core)
+
+
+def test_server_resource_override_is_typed_and_fingerprinted(monkeypatch):
+    operator = _load_operator(monkeypatch)
+    budget = {"requests": {"cpu": 1, "memory": "2Gi"},
+              "limits": {"cpu": 1, "memory": "2Gi"}}
+    core = SimpleNamespace(read_namespaced_config_map=lambda name, _namespace: SimpleNamespace(
+        data={"resourcesByServer": json.dumps({"server-vault-1": budget})}
+        if name == operator.SERVER_CONFIG_MAP else {},
+    ))
+    fingerprint = operator.load_component_configuration(core)
+    selected = operator.server_resource_requirements("server-vault-1")
+    assert selected["requests"]["cpu"] == "1"
+    assert selected["requests"]["memory"] == selected["limits"]["memory"] == "2Gi"
+    assert operator.server_resource_requirements("server-vault-0") == {}
+    assert json.loads(fingerprint)["server_resource_overrides"]["server-vault-1"] == selected
+    assert operator.COMPONENT_CONFIG["csi_resources"] == {}
+
+
+@pytest.mark.parametrize("overrides", [
+    [], {"server-vault-1": {"requests": {"cpu": "bad"}}},
+    {"server-vault-1": {"requests": {"memory": "3Gi"},
+                        "limits": {"memory": "2Gi"}}},
+    {"server-vault-1-0/invalid": {}}, {"SERVER-vault-1": {}},
+    {"vault": {}}, {"server-" + "x" * 253 + "-1": {}},
+])
+def test_invalid_server_resource_override_preserves_active_configuration(
+        monkeypatch, overrides):
+    operator = _load_operator(monkeypatch)
+    before = deepcopy(operator.COMPONENT_CONFIG)
+    core = SimpleNamespace(read_namespaced_config_map=lambda name, _namespace: SimpleNamespace(
+        data={"resourcesByServer": json.dumps(overrides)}
+        if name == operator.SERVER_CONFIG_MAP else {},
+    ))
+    with pytest.raises(ValueError):
+        operator.load_component_configuration(core)
+    assert operator.COMPONENT_CONFIG == before
