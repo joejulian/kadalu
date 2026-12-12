@@ -326,7 +326,7 @@ def _read_optional_component_config(core_v1_client, name, fields):
         field = fields[key]
         values[field] = (
             _component_resource_configuration(value, field)
-            if key == "resources" else value
+            if key in ("resources", "resourcesByServer") else value
         )
     return values
 
