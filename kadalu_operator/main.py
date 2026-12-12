@@ -52,6 +52,7 @@ SERVER_CONFIG_MAP = os.environ.get(
 DEFAULT_COMPONENT_CONFIG = {
     "csi_resources": {},
     "server_resources": {},
+    "server_resource_overrides": {},
     "csi_version": VERSION,
     "csi_image": f"{IMAGES_HUB}/{DOCKER_USER}/kadalu-csi:{VERSION}",
     "node_driver_registrar_image": (
@@ -99,6 +100,7 @@ CSI_CONFIG_FIELDS = {
 }
 SERVER_CONFIG_FIELDS = {
     "resources": "server_resources",
+    "resourcesByServer": "server_resource_overrides",
     "version": "server_version",
     "image": "server_image",
     "kubernetesDistro": "server_k8s_dist",
@@ -275,10 +277,25 @@ def _component_resource_configuration(value, field):
     decoded = json.loads(value)
     if field == "server_resources":
         return _resource_requirements(decoded)
+    if field == "server_resource_overrides":
+        if not isinstance(decoded, dict) or any(
+                not isinstance(name, str) or len(name) > 253 or not re.fullmatch(
+                    r"server-[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?-[0-9]+", name)
+                for name in decoded):
+            raise ValueError("resourcesByServer requires server StatefulSet names")
+        return {name: _resource_requirements(budget)
+                for name, budget in decoded.items()}
     if not isinstance(decoded, dict) or set(decoded) - CSI_RESOURCE_CONTAINERS:
         raise ValueError("unsupported CSI resource container names")
     return {name: _resource_requirements(budget)
             for name, budget in decoded.items()}
+
+
+def server_resource_requirements(name):
+    """Select one server budget while preserving the common default."""
+    return COMPONENT_CONFIG.get("server_resource_overrides", {}).get(
+        name, COMPONENT_CONFIG.get("server_resources", {}),
+    )
 
 
 def _read_optional_component_config(core_v1_client, name, fields):
@@ -309,7 +326,7 @@ def _read_optional_component_config(core_v1_client, name, fields):
         field = fields[key]
         values[field] = (
             _component_resource_configuration(value, field)
-            if key == "resources" else value
+            if key in ("resources", "resourcesByServer") else value
         )
     return values
 
@@ -3397,6 +3414,9 @@ def deploy_server_pods(obj, apps_v1_client=None):
             idx,
             suffix=False
         )
+        template_args["server_resources"] = server_resource_requirements(
+            template_args["serverpod_name"],
+        )
         template_args["brick_path"] = "/bricks/%s/data/brick" % volname
         template_args["brick_index"] = idx
         template_args["brick_device"] = storage.get("device", "")
@@ -5072,6 +5092,9 @@ def delete_server_pods(storage_info_data, obj):
             volname,
             idx,
             suffix=False
+        )
+        template_args["server_resources"] = server_resource_requirements(
+            template_args["serverpod_name"],
         )
         template_args["brick_path"] = "/bricks/%s/data/brick" % volname
         template_args["brick_index"] = idx

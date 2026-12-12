@@ -13,6 +13,14 @@ applied to every generated server container. For example:
 {"requests":{"cpu":"1","memory":"256Mi"},"limits":{"cpu":"1","memory":"2Gi"}}
 ----
 
+`kadalu-server-config` also accepts `resourcesByServer` JSON. Each key names a
+server StatefulSet, such as `server-vault-1`. Each value replaces the complete
+resource budget for that server. Servers without an entry use `resources`.
+Removing an entry restores the common budget. This supports a canary while
+preserving the budgets of other servers. Use the StatefulSet name rather than
+its Pod name. The component chart exposes the same `resourcesByServer` value.
+Configure it after deploying an operator that supports this field.
+
 `kadalu-csi-config` accepts a map from container name to ResourceRequirements.
 Supported names are `kadalu-nodeplugin`, `kadalu-provisioner`,
 `csi-node-driver-registrar`, `csi-provisioner`, `csi-resizer`,
