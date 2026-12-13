@@ -167,6 +167,9 @@ kubectl exec danny-ocean-writer -- \
 kubectl exec danny-ocean-writer -- \
   grep -Fx "Heist Movie: Bellagio vault intact" /vault/loot.txt
 
+python "${repo_root}/tests/kind/verify-client-cache-coherency.py" \
+  "${KADALU_NAMESPACE}" danny-ocean-writer bellagio-loot bellagio-vault
+
 kubectl delete pod danny-ocean-writer --wait=true --timeout=180s
 cat <<EOF | kubectl apply -f -
 apiVersion: v1
