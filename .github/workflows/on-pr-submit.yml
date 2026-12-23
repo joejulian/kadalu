@@ -16,6 +16,21 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
+  dht-layout-recovery:
+    name: DHT namespace recovery after a child outage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Exercise the released native client in isolation
+        run: |
+          docker run --rm --privileged \
+            --entrypoint /usr/local/bin/python3 \
+            --mount "type=bind,source=${PWD}/tests/kind/verify-dht-layout-recovery.py,target=/test.py,readonly" \
+            ghcr.io/joejulian/kadalu-csi:1.4.0-rc.5@sha256:185f7f6400a221e6a7133f7a85c65e9fced48f2d9580f0ccd602b5d41cc9e2e8 \
+            /test.py
+
   python-quality:
     name: Python 3.12 unit, lint, and generated-code checks
     runs-on: ubuntu-24.04
