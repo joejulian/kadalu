@@ -125,7 +125,7 @@ jobs:
           no-cache: true
           tags: |
             docker.io/kadalu/builder:${{ steps.vars.outputs.tag }}
-            docker.io/kadalu/builder:latest
+            docker.io/kadalu/builder:py311-bookworm
           build-args: |
             version=${{ steps.vars.outputs.tag }}
             builddate=`date +%Y-%m-%d-%H:%M`

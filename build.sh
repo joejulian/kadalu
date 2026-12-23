@@ -5,6 +5,8 @@ set -e -o pipefail
 DOCKER_USER="${DOCKER_USER:-kadalu}"
 KADALU_VERSION="${KADALU_VERSION}"
 BUILD_BASE=${BUILD_BASE:-yes}
+# Match the builder channel in the runtime Dockerfiles.
+BUILDER_TAG=py311-bookworm
 
 RUNTIME_CMD=${RUNTIME_CMD:-docker}
 # Use buildx for docker to simulate release script in github workflow
@@ -82,11 +84,11 @@ echo "Building base builder image - This may take a while"
 
 if [ ${BUILD_BASE} == "yes" ]; then
   $RUNTIME_CMD $build \
-        -t "${DOCKER_USER}/builder:latest" "${build_args[@]}" \
+        -t "${DOCKER_USER}/builder:${BUILDER_TAG}" "${build_args[@]}" \
         --network host -f extras/Dockerfile.builder .
 else
   # pull the base image if we don't want to build it
-  $RUNTIME_CMD pull "${DOCKER_USER}/builder:latest"
+  $RUNTIME_CMD pull "${DOCKER_USER}/builder:${BUILDER_TAG}"
 fi
 
 echo "Building kadalu-server with version tag as ${VERSION}";

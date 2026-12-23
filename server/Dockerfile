@@ -1,4 +1,4 @@
-ARG builder_version="latest"
+ARG builder_version="py311-bookworm"
 
 FROM kadalu/builder:${builder_version} as builder
 
@@ -9,7 +9,7 @@ COPY requirements/server-requirements.txt /tmp/
 RUN python3 -m pip install -r /tmp/server-requirements.txt --no-cache-dir && \
     grep -Po '^[\w\.-]*(?=)' /tmp/server-requirements.txt | xargs -I pkg python3 -m pip show pkg | grep -P '^(Name|Version|Location)'
 
-FROM python:3.10-slim-bullseye as prod
+FROM python:3.11-slim-bookworm as prod
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/kadalu/bin:/opt/bin:/opt/sbin:$PATH"
@@ -24,8 +24,8 @@ COPY --from=builder /kadalu /kadalu
 RUN ln -sfn /usr/local/bin/python3 /kadalu/bin/python3
 
 RUN apt-get update -yq && \
-    apt-get install -y --no-install-recommends curl attr xfsprogs libtirpc3 sqlite3 liburcu6 procps \
-    libgoogle-perftools4 libxml2 && \
+    apt-get install -y --no-install-recommends curl attr xfsprogs libtirpc3 sqlite3 liburcu8 procps \
+    libacl1 libgoogle-perftools4 libssl3 libuuid1 libxml2 && \
     apt-get -y clean && \
     rm -rf /var/lib/apt/lists/*
 

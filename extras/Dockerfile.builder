@@ -1,4 +1,4 @@
-FROM python:3.10-bullseye
+FROM python:3.11-bookworm
 
 ARG branch="kadalu_1"
 
@@ -8,14 +8,16 @@ ENV VIRTUAL_ENV=/kadalu
 ENV PATH="$VIRTUAL_ENV/bin:/opt/sbin:/opt/bin:$PATH"
 
 RUN apt-get update -yq && \
-    apt-get install -y --no-install-recommends curl xfsprogs net-tools telnet wget e2fsprogs zlib1g-dev liburcu6\
+    apt-get install -y --no-install-recommends curl xfsprogs net-tools telnet wget e2fsprogs zlib1g-dev liburcu8 \
     sqlite3 build-essential g++ flex bison openssl libssl-dev libtirpc-dev liburcu-dev \
-    libfuse-dev libuuid1 uuid-dev acl-dev libtool automake autoconf git pkg-config \
+    libfuse-dev libuuid1 uuid-dev libacl1-dev libattr1-dev libtool automake autoconf git pkg-config \
     libffi-dev google-perftools libgoogle-perftools-dev libtcmalloc-minimal4 libgoogle-perftools4 && \
     git clone --depth 1 https://github.com/kadalu/glusterfs --branch ${branch} --single-branch glusterfs && \
     (cd glusterfs && ./autogen.sh && ./configure --prefix=/opt --disable-linux-io_uring --enable-tcmalloc --disable-mempool >/dev/null && \
     make install >/dev/null && cd ..) && \
-    curl -L https://storage.googleapis.com/kubernetes-release/release/`curl -s https://storage.googleapis.com/kubernetes-release/release/stable.txt`/bin/linux/`uname -m | sed 's|aarch64|arm64|' | sed 's|x86_64|amd64|' | sed 's|armv7l|arm|'`/kubectl -o /usr/bin/kubectl && \
+    kubectl_version="$(curl -fsSL https://dl.k8s.io/release/stable.txt)" && \
+    kubectl_arch="$(uname -m | sed 's|aarch64|arm64|; s|x86_64|amd64|; s|armv7l|arm|')" && \
+    curl -fsSL "https://dl.k8s.io/release/${kubectl_version}/bin/linux/${kubectl_arch}/kubectl" -o /usr/bin/kubectl && \
     chmod +x /usr/bin/kubectl
 
 COPY requirements/builder-requirements.txt /tmp/

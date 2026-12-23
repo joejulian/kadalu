@@ -1,4 +1,4 @@
-ARG builder_version="latest"
+ARG builder_version="py311-bookworm"
 
 FROM kadalu/builder:${builder_version} as builder
 
@@ -11,10 +11,11 @@ RUN python3 -m pip install $(grep -vE '^(grpcio|\s*#)' /tmp/csi-requirements.txt
     python3 -m pip install /tmp/*.whl --force-reinstall && \
     grep -Po '^[\w\.-]*(?=)' /tmp/csi-requirements.txt | xargs -I pkg python3 -m pip show pkg | grep -P '^(Name|Version|Location)'
 
-FROM python:3.10-slim-bullseye as prod
+FROM python:3.11-slim-bookworm as prod
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -yq && \
-    apt-get install -y --no-install-recommends sqlite3 psmisc logrotate xfsprogs attr libtirpc3 bash inotify-tools ssh liburcu6 libgoogle-perftools4 tini && \
+    apt-get install -y --no-install-recommends sqlite3 psmisc logrotate xfsprogs attr libtirpc3 bash \
+    inotify-tools ssh liburcu8 libacl1 libgoogle-perftools4 libssl3 libuuid1 libxml2 tini && \
     apt-get -y clean && \
     rm -rf /var/lib/apt/lists/*
 
