@@ -306,7 +306,11 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
             raise RuntimeError("Consumer controller identity changed")
         if owner["kind"] == "ReplicaSet":
             parents = controller["metadata"].get("ownerReferences", [])
-            if any(ref.get("controller") for ref in parents):
+            parent_controllers = [ref for ref in parents if ref.get("controller")]
+            if parent_controllers:
+                if (len(parent_controllers) != 1
+                        or parent_controllers[0]["kind"] != "Deployment"):
+                    raise RuntimeError("ReplicaSet needs a Deployment owner or manual maintenance")
                 return self.workload({"metadata": {
                     "namespace": namespace, "ownerReferences": parents}})
         return {"path": path, "uid": owner["uid"], "namespace": namespace}

@@ -411,3 +411,41 @@ def test_unrelated_csi_gluster_mount_does_not_block_kadalu_maintenance():
 def test_mount_scan_decodes_escaped_kubelet_directory():
     table = PVC_MOUNT.replace("/var/lib/kubelet", "/var/lib/kubelet\\040example")
     assert published_mounts(ROOT_MOUNT + table, "/var/lib/kubelet example")
+
+
+def test_deployment_replica_set_ownership_recovers_actual_ready_pods():
+    server = Server()
+    pod = server.objects[namespaced("apps-example", "pods", "app-worker-1")]
+    parent = deepcopy(pod["metadata"]["ownerReferences"])
+    pod["metadata"]["ownerReferences"] = [{
+        "controller": True, "kind": "ReplicaSet", "apiVersion": "apps/v1",
+        "name": "example-replica-set", "uid": "example-replica-set-uid"}]
+    server.objects["/apis/apps/v1/namespaces/apps-example/replicasets/example-replica-set"] = {
+        "metadata": {"uid": "example-replica-set-uid", "ownerReferences": parent},
+    }
+    advance(server.rollout())
+    assert preferences(server) == [[], []]
+
+
+@pytest.mark.parametrize("kind", ["DaemonSet", "Job"])
+def test_non_recreating_consumers_require_manual_maintenance(kind):
+    server = Server()
+    pod = server.objects[namespaced("apps-example", "pods", "app-worker-1")]
+    pod["metadata"]["ownerReferences"][0]["kind"] = kind
+    with pytest.raises(RuntimeError, match="manual maintenance"):
+        server.rollout().step()
+    assert not any(e[1].endswith("/eviction") for e in server.events)
+
+
+def test_replica_set_owner_cycle_stops_before_eviction():
+    server = Server()
+    pod = server.objects[namespaced("apps-example", "pods", "app-worker-1")]
+    owner = {"controller": True, "kind": "ReplicaSet", "apiVersion": "apps/v1",
+             "name": "example-replica-set", "uid": "example-replica-set-uid"}
+    pod["metadata"]["ownerReferences"] = [owner]
+    server.objects["/apis/apps/v1/namespaces/apps-example/replicasets/example-replica-set"] = {
+        "metadata": {"uid": owner["uid"], "ownerReferences": [owner]},
+    }
+    with pytest.raises(RuntimeError, match="manual maintenance"):
+        server.rollout().step()
+    assert not any(e[1].endswith("/eviction") for e in server.events)
