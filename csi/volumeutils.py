@@ -4093,6 +4093,7 @@ def mount_glusterfs(volume, mountpoint, is_client=False):
         cmd = [
             GLUSTERFS_CMD,
             "--process-name", "fuse",
+            "--auto-invalidation=yes",
             "-l", log_file,
             "--volfile-id", volname,
             "--fs-display-name", (
