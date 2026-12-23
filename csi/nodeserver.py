@@ -145,16 +145,16 @@ class NodeServer(csi_pb2_grpc.NodeServicer):
 
         # Get the gluster volumename for a PVC volume ID
         cmd = (
-            r'grep %s /proc/mounts '
+            rf'grep {request.volume_id} /proc/mounts '
             r'| head -n 1 '
             r'| cut -f 1 -d " " '
-            r'| cut -f 2 -d ":"' % (request.volume_id)
+            r'| cut -f 2 -d ":"'
         )
 
         gvolname, _, _ = execute(cmd,shell=True)
 
         logging.debug(logf(
-            "Got gluster volume name %s" % gvolname
+            f"Got gluster volume name {gvolname}"
         ))
 
         unmount_volume(request.target_path)
@@ -162,8 +162,8 @@ class NodeServer(csi_pb2_grpc.NodeServicer):
         # Count remaining mounts
         cmd = (
             r'grep "fuse.glusterfs" /proc/mounts '
-            r'| grep ":%s " '
-            r'| wc -l' % (gvolname)
+            rf'| grep ":{gvolname} " '
+            r'| wc -l'
         )
 
         count, _, _ = execute(cmd,shell=True)
@@ -171,13 +171,13 @@ class NodeServer(csi_pb2_grpc.NodeServicer):
         # If only PV mount is left, unmount this too
         if int(count) == 1:
             cmd = (
-                r'grep %s /proc/mounts '
-                r'| cut -f 2 -d " "' % (gvolname)
+                rf'grep {gvolname} /proc/mounts '
+                r'| cut -f 2 -d " "'
             )
 
             mntdir, _, _ = execute(cmd,shell=True)
             logging.debug(logf(
-                "Only one mount left, going to unmount %s" % mntdir
+                f"Only one mount left, going to unmount {mntdir}"
             ))
 
             unmount_glusterfs(mntdir,gvolname)
