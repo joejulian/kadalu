@@ -190,6 +190,47 @@ jobs:
           test "$(docker run --rm --entrypoint /usr/local/sbin/csi-sanity \
             kadalu-ci/test-csi:test --version)" = "Version = v5.5.0"
 
+      - name: Read pinned Gluster regression revision
+        id: gluster
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          source = Path("extras/Dockerfile.builder").read_text()
+          commit = re.search(r'^ARG GLUSTERFS_COMMIT="([0-9a-f]{40})"$', source, re.M).group(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"commit={commit}\n")
+          PY
+
+      - name: Check out matching Gluster regression
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: joejulian/glusterfs
+          ref: ${{ steps.gluster.outputs.commit }}
+          path: .gluster-regression
+          sparse-checkout-cone-mode: false
+          sparse-checkout: tests/bugs/distribute/parent-layout-recovery.py
+
+      - name: Verify namespace recovery against released and rebuilt clients
+        run: |
+          fixture="${PWD}/.gluster-regression/tests/bugs/distribute/parent-layout-recovery.py"
+          for operation in rmdir rename; do
+            docker run --rm --privileged \
+              --entrypoint /usr/local/bin/python3 \
+              --env "DHT_OPERATION=${operation}" \
+              --env DHT_EXPECT_INCOMPLETE_LAYOUT=1 \
+              --mount "type=bind,source=${fixture},target=/test.py,readonly" \
+              ghcr.io/joejulian/kadalu-csi:1.4.0-rc.5@sha256:185f7f6400a221e6a7133f7a85c65e9fced48f2d9580f0ccd602b5d41cc9e2e8 \
+              /test.py
+            docker run --rm --privileged \
+              --entrypoint /usr/local/bin/python3 \
+              --env "DHT_OPERATION=${operation}" \
+              --mount "type=bind,source=${fixture},target=/test.py,readonly" \
+              kadalu-ci/kadalu-csi:test /test.py
+          done
+
       - name: Install pinned Kubernetes tools
         run: tests/ci/install-kubernetes-tools.sh
 
