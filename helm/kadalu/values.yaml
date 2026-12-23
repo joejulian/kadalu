@@ -17,6 +17,7 @@ global:
 # Values while deploying operator
 operator:
   enabled: false
+  automaticNodeRollout: false
   verbose: 'no'
   # Operator readiness includes a manual OnDelete rollout and topology-sized,
   # serial storage reconciliation. Keep this as a long Kubernetes diagnostic

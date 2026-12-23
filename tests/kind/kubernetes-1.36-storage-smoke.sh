@@ -59,6 +59,8 @@ nodes:
     extraMounts:
       - hostPath: ${brick_dir}
         containerPath: /var/lib/kadalu-ci/bellagio-brick
+  - role: worker
+  - role: worker
 EOF
 
 kind create cluster \
@@ -67,6 +69,9 @@ kind create cluster \
   --config "${kind_config}" \
   --kubeconfig "${KUBECONFIG}" \
   --wait 180s
+
+kubectl taint nodes "${KIND_CLUSTER_NAME}-control-plane" \
+  node-role.kubernetes.io/control-plane:NoSchedule-
 
 for image in kadalu-operator kadalu-csi kadalu-server; do
   kind load docker-image \
@@ -200,6 +205,9 @@ kubectl exec rusty-ryan-reader -- \
 
 pv_name="$(kubectl get pvc bellagio-loot -o jsonpath='{.spec.volumeName}')"
 kubectl delete pod rusty-ryan-reader --wait=true --timeout=180s
+BUSYBOX_IMAGE="${BUSYBOX_IMAGE}" IMAGE_TAG="${IMAGE_TAG}" \
+  CSI_IMAGE="${IMAGE_REGISTRY}/${IMAGE_REPOSITORY}/kadalu-csi:${IMAGE_TAG}" \
+  python "${repo_root}/tests/kind/verify-csi-node-rollout.py" "${KADALU_NAMESPACE}"
 kubectl delete pvc bellagio-loot --wait=true --timeout=180s
 kubectl wait --for=jsonpath='{.status.phase}'=Released \
   "persistentvolume/${pv_name}" --timeout=300s

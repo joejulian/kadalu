@@ -1,0 +1,413 @@
+"""Exercise serial maintenance through a resource-versioned fake API server."""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from kadalu_operator.node_rollout import (
+    CORDON, OWNER, TAINT, Rollout, namespaced, published_mounts,
+)
+
+
+NS = "storage-example"
+DS = "client-example"
+DS_PATH = f"/apis/apps/v1/namespaces/{NS}/daemonsets/{DS}"
+ROOT_MOUNT = "20 1 8:1 / / rw - ext4 /dev/example rw\n"
+PVC_MOUNT = (
+    "21 20 0:40 / /var/lib/kubelet/pods/example/volumes/"
+    "kubernetes.io~csi/example/mount rw - fuse.glusterfs kadalu:example rw\n"
+)
+
+
+class APIError(Exception):
+    """Expose Kubernetes status codes without transport dependencies."""
+
+    def __init__(self, status):
+        super().__init__(str(status))
+        self.status = status
+
+
+def ready_condition():
+    return [{"type": "Ready", "status": "True"}]
+
+
+class Server:
+    """Model pod eviction, replacement and controller recovery separately."""
+
+    def __init__(self):
+        self.objects = {}
+        self.events = []
+        self.pdb_blocked = False
+        self.mounts = {}
+        self.replacement_ready = True
+        self.recover_workloads = True
+        self.block_health = False
+        self.plugin_generation = 0
+        self.evicted = {}
+        self.now = 1000
+        template = {"metadata": {"labels": {"app": "example"}},
+                    "spec": {"containers": [{"name": "driver", "image": "example:v2"}]}}
+        self.objects[DS_PATH] = {
+            "metadata": {"name": DS, "uid": "ds-uid", "generation": 2},
+            "spec": {"template": template},
+            "status": {"observedGeneration": 2, "desiredNumberScheduled": 2},
+        }
+        for index in (1, 2):
+            name = f"worker-{index}"
+            self.objects[f"/api/v1/nodes/{name}"] = {
+                "metadata": {"name": name, "uid": f"node-{index}",
+                             "resourceVersion": "1", "annotations": {}},
+                "spec": {"taints": [{"key": "example.invalid/existing",
+                                      "effect": "PreferNoSchedule"}]},
+                "status": {"conditions": ready_condition()},
+            }
+            self.add_plugin(name, "old")
+            self.objects[namespaced("apps-example", "pods", f"app-{name}")] = {
+                "metadata": {"name": f"app-{name}", "namespace": "apps-example",
+                             "uid": f"app-{name}-old", "ownerReferences": [{
+                                 "controller": True, "kind": "Deployment",
+                                 "apiVersion": "apps/v1", "name": f"app-{name}",
+                                 "uid": f"deployment-{name}"}]},
+                "spec": {"nodeName": name, "volumes": [{
+                    "persistentVolumeClaim": {"claimName": f"data-{name}"}}]},
+                "status": {"conditions": ready_condition()},
+            }
+            self.objects[f"/apis/apps/v1/namespaces/apps-example/deployments/app-{name}"] = {
+                "metadata": {"uid": f"deployment-{name}", "generation": 1},
+                "spec": {"replicas": 1},
+                "status": {"observedGeneration": 1, "readyReplicas": 1},
+            }
+            self.objects[namespaced("apps-example", "persistentvolumeclaims", f"data-{name}")] = {
+                "metadata": {"name": f"data-{name}", "namespace": "apps-example"},
+                "spec": {"volumeName": f"volume-{name}"},
+            }
+            self.objects[f"/api/v1/persistentvolumes/volume-{name}"] = {
+                "metadata": {"name": f"volume-{name}"},
+                "spec": {"csi": {"driver": "kadalu"}},
+            }
+            self.objects[f"/apis/storage.k8s.io/v1/csinodes/{name}"] = {
+                "spec": {"drivers": [{"name": "kadalu"}]},
+            }
+        self.revisions = [{"metadata": {
+            "name": DS + "-new", "ownerReferences": [{"uid": "ds-uid"}]},
+            "revision": 2, "data": {"spec": {"template": deepcopy(template)}}}]
+
+    def add_plugin(self, node, revision):
+        self.plugin_generation += 1
+        name = f"client-{node}-{self.plugin_generation}"
+        pod = {
+            "metadata": {"name": name, "namespace": NS,
+                         "uid": f"plugin-{self.plugin_generation}",
+                         "labels": {"controller-revision-hash": revision},
+                         "ownerReferences": [{"uid": "ds-uid", "controller": True}]},
+            "spec": {"nodeName": node},
+            "status": {"conditions": ready_condition()
+                       if self.replacement_ready else []},
+        }
+        self.objects[namespaced(NS, "pods", name)] = pod
+
+    def list_objects(self, prefix):
+        return [deepcopy(value) for path, value in self.objects.items()
+                if path.startswith(prefix + "/") and "/" not in path[len(prefix) + 1:]]
+
+    def request(self, method, path, body=None):
+        if method == "GET":
+            if path.endswith("/controllerrevisions"):
+                return {"items": deepcopy(self.revisions)}
+            if path == "/api/v1/pods?fieldSelector=spec.nodeName%3Dworker-1":
+                return {"items": self.node_pods("worker-1")}
+            if path == "/api/v1/pods?fieldSelector=spec.nodeName%3Dworker-2":
+                return {"items": self.node_pods("worker-2")}
+            if path in ("/api/v1/persistentvolumes", namespaced(NS, "pods"),
+                        namespaced("apps-example", "pods")):
+                return {"items": self.list_objects(path)}
+            if path == "/api/v1/persistentvolumeclaims":
+                return {"items": self.list_objects(namespaced("apps-example", "persistentvolumeclaims"))}
+            if path not in self.objects:
+                raise APIError(404)
+            return deepcopy(self.objects[path])
+        self.events.append((method, path, deepcopy(body)))
+        if path.endswith("/eviction"):
+            if self.pdb_blocked:
+                raise APIError(429)
+            pod = self.objects[path[:-9]]
+            assert body["deleteOptions"]["preconditions"]["uid"] == pod["metadata"]["uid"]
+            node = pod["spec"]["nodeName"]
+            self.evicted[node] = deepcopy(pod)
+            self.objects[f"/apis/apps/v1/namespaces/apps-example/deployments/app-{node}"]["status"]["readyReplicas"] = 0
+            del self.objects[path[:-9]]
+            return {}
+        if method == "POST":
+            path += "/" + body["metadata"]["name"]
+            if path in self.objects:
+                raise APIError(409)
+            body = deepcopy(body)
+            body["metadata"]["resourceVersion"] = "1"
+        elif method == "PUT":
+            if body["metadata"].get("resourceVersion") != self.objects[path]["metadata"].get("resourceVersion"):
+                raise APIError(409)
+            body = deepcopy(body)
+            body["metadata"]["resourceVersion"] = str(int(body["metadata"]["resourceVersion"]) + 1)
+            if path.startswith("/api/v1/nodes/") and not body["spec"].get("unschedulable"):
+                node = body["metadata"]["name"]
+                if self.recover_workloads:
+                    self.objects[f"/apis/apps/v1/namespaces/apps-example/deployments/app-{node}"]["status"]["readyReplicas"] = 1
+                    if node in self.evicted:
+                        pod = deepcopy(self.evicted[node])
+                        pod["metadata"]["uid"] += "-replacement"
+                        self.objects[namespaced("apps-example", "pods", f"app-{node}")] = pod
+        elif method == "DELETE":
+            pod = self.objects[path]
+            assert body["preconditions"]["uid"] == pod["metadata"]["uid"]
+            node = pod["spec"]["nodeName"]
+            del self.objects[path]
+            self.add_plugin(node, "new")
+            return {}
+        self.objects[path] = body
+        return deepcopy(body)
+
+    def node_pods(self, node):
+        return [deepcopy(obj) for path, obj in self.objects.items()
+                if "/pods/" in path and obj["spec"].get("nodeName") == node]
+
+    def mount_table(self, pod):
+        return ROOT_MOUNT + self.mounts.get(pod["spec"]["nodeName"], "")
+
+    def health(self):
+        if self.block_health:
+            raise RuntimeError("Example storage health gate failed")
+
+    def rollout(self):
+        rollout = Rollout(self, NS, DS, "/var/lib/kubelet", self.health)
+        rollout.clock = lambda: self.now
+        return rollout
+
+
+def advance(rollout, limit=40):
+    for _ in range(limit):
+        if rollout.step():
+            return
+    pytest.fail("Rollout did not complete")
+
+
+def preferences(server):
+    return [[t for t in server.objects[f"/api/v1/nodes/worker-{i}"]["spec"]["taints"]
+             if t["key"] == TAINT] for i in (1, 2)]
+
+
+def test_preferences_on_all_nodes_precede_eviction_and_survive_restart():
+    server = Server()
+    rollout = server.rollout()
+    assert rollout.step() is False
+    assert all(preferences(server))
+    assert not any(e[1].endswith("/eviction") for e in server.events)
+    assert rollout.step() is False
+    assert server.objects["/api/v1/nodes/worker-1"]["spec"]["unschedulable"]
+    server.now += 61
+    resumed = server.rollout()
+    advance(resumed)
+    assert preferences(server) == [[], []]
+    deleted = [e for e in server.events if e[0] == "DELETE"]
+    assert len(deleted) == 2
+    first_delete, second_delete = (server.events.index(event) for event in deleted)
+    assert any(e[0] == "PUT" and e[1] == "/api/v1/nodes/worker-1"
+               and OWNER not in e[2]["metadata"]["annotations"]
+               for e in server.events[first_delete:second_delete])
+    for index in (1, 2):
+        node = server.objects[f"/api/v1/nodes/worker-{index}"]
+        assert node["spec"]["unschedulable"] is False
+        assert node["spec"]["taints"] == [{"key": "example.invalid/existing", "effect": "PreferNoSchedule"}]
+        assert OWNER not in node["metadata"]["annotations"]
+        assert CORDON not in node["metadata"]["annotations"]
+
+
+def test_pdb_rejection_preserves_old_client_and_preferences():
+    server = Server()
+    server.pdb_blocked = True
+    rollout = server.rollout()
+    for _ in range(5):
+        assert rollout.step() is False
+    assert not any(e[0] == "DELETE" for e in server.events)
+    rollout.release()
+    assert all(preferences(server))
+    assert not server.objects["/api/v1/nodes/worker-1"]["spec"]["unschedulable"]
+
+
+def test_published_mount_blocks_client_deletion_after_pod_disappears():
+    server = Server()
+    server.mounts["worker-1"] = PVC_MOUNT
+    rollout = server.rollout()
+    for _ in range(6):
+        assert rollout.step() is False
+    assert not any(e[0] == "DELETE" for e in server.events)
+    server.mounts.clear()
+    advance(rollout)
+
+
+def test_mount_reappears_before_delete_returns_to_drain():
+    server = Server()
+    rollout = server.rollout()
+    for _ in range(3):
+        rollout.step()
+    assert rollout.state["nodes"][0]["phase"] == "replace"
+    server.mounts["worker-1"] = PVC_MOUNT
+    rollout.step()
+    assert rollout.state["nodes"][0]["phase"] == "drain"
+    assert not any(e[0] == "DELETE" for e in server.events)
+
+
+def test_second_controller_waits_for_journal_lease():
+    server = Server()
+    first, second = server.rollout(), server.rollout()
+    first.step()
+    count = len(server.events)
+    assert second.step() is False
+    assert len(server.events) == count
+
+
+def test_expired_controller_cannot_delete_or_release_new_owner_cordon():
+    server = Server()
+    first = server.rollout()
+    first.step()
+    server.now += 61
+    second = server.rollout()
+    second.step()
+    with pytest.raises(RuntimeError, match="lease"):
+        first.release()
+    assert server.objects["/api/v1/nodes/worker-1"]["spec"]["unschedulable"]
+
+
+def test_unready_replacement_blocks_next_node_and_taint_removal():
+    server = Server()
+    server.replacement_ready = False
+    rollout = server.rollout()
+    for _ in range(10):
+        rollout.step()
+    assert len([e for e in server.events if e[0] == "DELETE"]) == 1
+    assert all(preferences(server))
+    assert rollout.state["nodes"][1]["phase"] == "pending"
+
+
+def test_application_recovery_blocks_next_node():
+    server = Server()
+    server.recover_workloads = False
+    rollout = server.rollout()
+    for _ in range(10):
+        rollout.step()
+    assert rollout.state["nodes"][0]["phase"] == "restore"
+    assert all(preferences(server))
+    assert not server.objects["/api/v1/nodes/worker-1"]["spec"]["unschedulable"]
+    assert len([e for e in server.events if e[0] == "DELETE"]) == 1
+
+
+@pytest.mark.parametrize("change,match", [
+    ("cordon", "already cordoned"), ("taint", "another owner"),
+    ("identity", "identity changed"), ("controller", "recreating controller"),
+])
+def test_external_ownership_and_identity_changes_block_maintenance(change, match):
+    server = Server()
+    rollout = server.rollout()
+    node = server.objects["/api/v1/nodes/worker-1"]
+    if change == "taint":
+        node["spec"]["taints"].append({"key": TAINT, "value": "external", "effect": "PreferNoSchedule"})
+    elif change == "cordon":
+        node["spec"]["unschedulable"] = True
+    elif change == "controller":
+        server.objects[namespaced("apps-example", "pods", "app-worker-1")]["metadata"]["ownerReferences"] = []
+    else:
+        rollout.step()
+        server.objects["/api/v1/nodes/worker-1"]["metadata"]["uid"] = "replacement-node"
+    with pytest.raises(RuntimeError, match=match):
+        rollout.step()
+        rollout.step()
+    assert not any(e[0] == "DELETE" for e in server.events)
+
+
+def test_template_change_stops_active_rollout():
+    server = Server()
+    rollout = server.rollout()
+    rollout.step()
+    server.objects[DS_PATH]["spec"]["template"]["spec"]["containers"][0]["image"] = "example:v3"
+    with pytest.raises(RuntimeError, match="template changed"):
+        rollout.step()
+
+
+def test_node_and_driver_registration_must_be_ready():
+    server = Server()
+    rollout = server.rollout()
+    for _ in range(5):
+        rollout.step()
+    server.objects["/apis/storage.k8s.io/v1/csinodes/worker-1"]["spec"]["drivers"] = []
+    for _ in range(3):
+        rollout.step()
+    assert all(preferences(server))
+    assert len([e for e in server.events if e[0] == "DELETE"]) == 1
+
+
+def test_health_failure_retains_preferences_and_stops_evictions():
+    server = Server()
+    server.block_health = True
+    rollout = server.rollout()
+    with pytest.raises(RuntimeError, match="health gate"):
+        rollout.step()
+    assert all(preferences(server))
+    assert not any(e[1].endswith("/eviction") for e in server.events)
+
+
+@pytest.mark.parametrize("table", ["", "incomplete\n", "1 2 3 4 5 -\n"])
+def test_uncertain_mount_inspection_fails_closed(table):
+    with pytest.raises(ValueError):
+        published_mounts(table, "/var/lib/kubelet")
+
+
+def test_mount_scan_keeps_pool_root_and_rejects_unknown_fuse_references():
+    pool = "21 20 0:40 / /mnt/example rw - fuse.glusterfs kadalu:example rw\n"
+    assert published_mounts(ROOT_MOUNT + pool, "/var/lib/kubelet") == []
+    assert published_mounts(ROOT_MOUNT + PVC_MOUNT, "/var/lib/kubelet")
+    assert published_mounts(ROOT_MOUNT + pool.replace("/mnt/example", "/unexpected"), "/var/lib/kubelet")
+
+
+def test_persisted_journal_conflict_cannot_overwrite_newer_progress():
+    server = Server()
+    first = server.rollout()
+    first.step()
+    server.objects[first.state_path]["metadata"]["resourceVersion"] = "1000"
+    with pytest.raises(APIError) as result:
+        first.save()
+    assert result.value.status == 409
+
+
+def test_stale_controller_counts_do_not_mask_missing_application_pods():
+    server = Server()
+    rollout = server.rollout()
+    for _ in range(5):
+        rollout.step()
+    server.recover_workloads = False
+    deployment = server.objects["/apis/apps/v1/namespaces/apps-example/deployments/app-worker-1"]
+    deployment["status"]["readyReplicas"] = 1
+    assert rollout.step() is False
+    assert rollout.state["nodes"][0]["phase"] == "restore"
+    assert all(preferences(server))
+
+
+def test_release_keeps_unready_client_node_in_maintenance():
+    server = Server()
+    server.replacement_ready = False
+    rollout = server.rollout()
+    for _ in range(6):
+        rollout.step()
+    rollout.release()
+    assert server.objects["/api/v1/nodes/worker-1"]["spec"]["unschedulable"]
+    assert all(preferences(server))
+
+
+def test_unrelated_csi_gluster_mount_does_not_block_kadalu_maintenance():
+    other = PVC_MOUNT.replace("kadalu:example", "other.invalid:/volume")
+    assert published_mounts(ROOT_MOUNT + other, "/var/lib/kubelet") == []
+    assert published_mounts(ROOT_MOUNT + other, "/var/lib/kubelet", ["example"])
+
+
+def test_mount_scan_decodes_escaped_kubelet_directory():
+    table = PVC_MOUNT.replace("/var/lib/kubelet", "/var/lib/kubelet\\040example")
+    assert published_mounts(ROOT_MOUNT + table, "/var/lib/kubelet example")
