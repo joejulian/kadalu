@@ -2971,6 +2971,17 @@ def gate_nodeplugin_until_current(
                 apps_v1_client,
                 desired_tolerations,
             )
+            if os.environ.get("KADALU_CSI_AUTOMATIC_NODE_ROLLOUT") == "true":
+                # Import after configuration so legacy installations retain
+                # their explicit maintenance policy and API permissions.
+                import node_rollout  # pylint: disable=import-outside-toplevel
+                node_rollout.run(
+                    NAMESPACE, NODE_PLUGIN,
+                    COMPONENT_CONFIG["kubelet_dir"] or "/var/lib/kubelet",
+                    lambda: preflight_existing_storage_heal(
+                        apps_v1_client, candidate),
+                    CSI_NODEPLUGIN_ROLLOUT_TIMEOUT_SECONDS,
+                )
             wait_for_csi_nodeplugin_rollout(
                 apps_v1_client,
                 expected_tolerations=desired_tolerations,

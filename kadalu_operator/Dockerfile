@@ -43,6 +43,7 @@ COPY lib/kadalulib.py                       /kadalu/kadalulib.py
 COPY cli/kubectl_kadalu/utils.py            /kadalu/utils.py
 COPY lib/kadaluheal.py                      /kadalu/kadaluheal.py
 COPY kadalu_operator/main.py                       /kadalu/
+COPY kadalu_operator/node_rollout.py               /kadalu/
 COPY kadalu_operator/start.py                      /kadalu/
 COPY kadalu_operator/metrics.py                    /kadalu/
 COPY kadalu_operator/exporter.py                   /kadalu/
