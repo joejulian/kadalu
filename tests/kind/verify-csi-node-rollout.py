@@ -104,7 +104,7 @@ def main():
         "apiVersion": "v1", "kind": "ConfigMap",
         "metadata": {"name": "kadalu-csi-config", "namespace": NAMESPACE},
         "data": {"version": os.environ["IMAGE_TAG"], "verbose": "yes",
-                 "image": os.environ["CSI_IMAGE"]},
+                 "driverImage": os.environ["CSI_IMAGE"]},
     })
     subprocess.run([
         "helm", "upgrade", "kadalu", str(ROOT / "helm/kadalu"),
