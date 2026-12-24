@@ -82,7 +82,8 @@ class KubernetesAPI:
     def request(self, method, path, body=None):
         """Return JSON while preserving API error status for reconciliation."""
         return self.client.call_api(
-            path, method, body=body, response_type="object",
+            path, method, body=body,
+            response_types_map={200: "object", 201: "object", 202: "object"},
             auth_settings=["BearerToken"],
             header_params={"Content-Type": "application/json"},
             _return_http_data_only=True, _request_timeout=(5, 15),
@@ -446,6 +447,13 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
                     and not self.workloads_ready(completed["workloads"])):
                 raise RuntimeError("Previously upgraded workloads lost readiness")
         consumers = self.consumers(entry["name"])
+        if current:
+            if not all(pod_ready(pod) for pod in consumers):
+                return False
+            entry["unchanged"] = True
+            entry["phase"] = "restore"
+            self.save()
+            return False
         workloads = [self.workload(pod) for pod in consumers]
         if not self.workloads_ready(workloads):
             raise RuntimeError("Consumer workloads must be healthy before maintenance")
@@ -528,6 +536,9 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
                    for d in registration["spec"]["drivers"]):
             return False
         self.uncordon(entry)
+        if entry.get("unchanged") and not all(
+                pod_ready(pod) for pod in self.consumers(entry["name"])):
+            return False
         if not self.workloads_ready(entry["workloads"]):
             return False
         self.health_check()

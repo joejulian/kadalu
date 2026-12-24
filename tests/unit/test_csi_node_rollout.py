@@ -2,11 +2,12 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from kadalu_operator.node_rollout import (
-    CORDON, OWNER, TAINT, Rollout, namespaced, published_mounts,
+    CORDON, OWNER, TAINT, KubernetesAPI, Rollout, namespaced, published_mounts,
 )
 
 
@@ -18,6 +19,26 @@ PVC_MOUNT = (
     "21 20 0:40 / /var/lib/kubelet/pods/example/volumes/"
     "kubernetes.io~csi/example/mount rw - fuse.glusterfs kadalu:example rw\n"
 )
+
+
+@pytest.mark.parametrize("status", [200, 201, 202])
+def test_adapter_deserializes_with_installed_kubernetes_client(monkeypatch, status):
+    api = KubernetesAPI()
+    requests = []
+
+    def transport(method, url, **kwargs):
+        requests.append((method, url, kwargs))
+        return SimpleNamespace(status=status, data=b'{"metadata":{"uid":"example"}}',
+                               getheader=lambda _name: "application/json")
+
+    monkeypatch.setattr(api.client, "request", transport)
+    try:
+        assert api.request("GET", "/api/v1/nodes/example") == {
+            "metadata": {"uid": "example"}}
+        assert requests[0][0] == "GET"
+        assert requests[0][2]["_request_timeout"] == (5, 15)
+    finally:
+        api.client.close()
 
 
 class APIError(Exception):
@@ -194,6 +215,46 @@ def advance(rollout, limit=40):
 def preferences(server):
     return [[t for t in server.objects[f"/api/v1/nodes/worker-{i}"]["spec"]["taints"]
              if t["key"] == TAINT] for i in (1, 2)]
+
+
+@pytest.mark.parametrize("kind,version", [
+    ("Cluster", "database.example.invalid/v1"), ("Job", "batch/v1"),
+    ("DaemonSet", "apps/v1"),
+])
+def test_current_clients_do_not_plan_evictions_for_custom_consumers(kind, version):
+    server = Server()
+    for pod in server.objects.values():
+        if pod.get("metadata", {}).get("labels", {}).get("controller-revision-hash"):
+            pod["metadata"]["labels"]["controller-revision-hash"] = "new"
+        if pod.get("spec", {}).get("volumes"):
+            owner = pod["metadata"]["ownerReferences"][0]
+            owner.update(kind=kind, apiVersion=version)
+    advance(server.rollout())
+    assert preferences(server) == [[], []]
+    assert not any(e[0] == "DELETE" or e[1].endswith("/eviction")
+                   for e in server.events)
+    assert not any(e[0] == "PUT" and e[2].get("spec", {}).get("unschedulable")
+                   for e in server.events)
+
+
+def test_current_client_waits_for_consumer_readiness():
+    server = Server()
+    for pod in server.objects.values():
+        if pod.get("metadata", {}).get("labels", {}).get("controller-revision-hash"):
+            pod["metadata"]["labels"]["controller-revision-hash"] = "new"
+    consumer = server.objects[namespaced("apps-example", "pods", "app-worker-1")]
+    consumer["status"]["conditions"] = []
+    rollout = server.rollout()
+    for _ in range(3):
+        assert rollout.step() is False
+    assert rollout.state["nodes"][0]["phase"] == "pending"
+    consumer["status"]["conditions"] = ready_condition()
+    rollout.step()
+    consumer["status"]["conditions"] = []
+    assert rollout.step() is False
+    assert all(preferences(server))
+    consumer["status"]["conditions"] = ready_condition()
+    advance(rollout)
 
 
 def test_preferences_on_all_nodes_precede_eviction_and_survive_restart():
