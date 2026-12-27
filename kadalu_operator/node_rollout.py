@@ -359,7 +359,7 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
             if workload.get("kind") == "Cluster":
                 if metadata["generation"] != workload["generation"]:
                     raise RuntimeError("Database specification changed during rollout")
-                if not self.database_ready(workload, obj):
+                if not self._database_ready(workload, obj):
                     return False
                 continue
             if (status.get("observedGeneration", 0) < metadata["generation"]
@@ -370,7 +370,7 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
                 return False
         return True
 
-    def database_ready(self, workload, cluster):
+    def _database_ready(self, workload, cluster):
         """Let CNPG own switchovers and require full database recovery."""
         status = cluster.get("status", {})
         desired = cluster["spec"].get("instances", 1)
