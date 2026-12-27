@@ -58,6 +58,13 @@ Disruption budgets can hold an eviction. DaemonSet, Job, and unmanaged consumers
 require manual maintenance. Existing administrator cordons and taints remain
 under their original ownership. A failed gate stops node advancement.
 
+CloudNativePG `postgresql.cnpg.io/v1` Clusters are also supported. CloudNativePG
+owns primary switchovers after a node is cordoned; its disruption budgets remain
+enabled and every eviction uses the normal Eviction API. The rollout waits for
+the Ready condition, all configured instances and their actual pods, and a
+settled primary before advancing. A database specification change stops the
+rollout. Single-instance databases can remain blocked by their disruption budget.
+
 An operator restart resumes the journal after the previous lease expires.
 During a failed rollout, pending preferences remain. Nodes with an unready CSI
 replacement retain their maintenance cordon until recovery. The journal records
