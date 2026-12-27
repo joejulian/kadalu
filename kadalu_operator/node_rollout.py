@@ -296,6 +296,15 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
         if len(owners) != 1:
             raise RuntimeError("Kadalu consumer needs a recreating controller")
         owner = owners[0]
+        if (owner["apiVersion"] == "postgresql.cnpg.io/v1"
+                and owner["kind"] == "Cluster"):
+            path = (f"/apis/postgresql.cnpg.io/v1/namespaces/{quote(namespace, safe='')}/"
+                    f"clusters/{quote(owner['name'], safe='')}")
+            cluster = self.get(path)
+            if cluster["metadata"]["uid"] != owner["uid"]:
+                raise RuntimeError("Consumer controller identity changed")
+            return {"path": path, "uid": owner["uid"], "namespace": namespace,
+                    "kind": "Cluster", "generation": cluster["metadata"]["generation"]}
         plurals = {"Deployment": "deployments", "ReplicaSet": "replicasets",
                    "StatefulSet": "statefulsets"}
         if owner["kind"] not in plurals or owner["apiVersion"] != "apps/v1":
@@ -347,6 +356,12 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
             metadata, status = obj["metadata"], obj.get("status", {})
             if metadata["uid"] != workload["uid"]:
                 raise RuntimeError("Consumer controller was replaced during rollout")
+            if workload.get("kind") == "Cluster":
+                if metadata["generation"] != workload["generation"]:
+                    raise RuntimeError("Database specification changed during rollout")
+                if not self.database_ready(workload, obj):
+                    return False
+                continue
             if (status.get("observedGeneration", 0) < metadata["generation"]
                     or status.get("readyReplicas", 0)
                     != obj["spec"].get("replicas", 1)
@@ -354,6 +369,25 @@ class Rollout:  # pylint: disable=too-many-instance-attributes
                     < obj["spec"].get("replicas", 1)):
                 return False
         return True
+
+    def database_ready(self, workload, cluster):
+        """Let CNPG own switchovers and require full database recovery."""
+        status = cluster.get("status", {})
+        desired = cluster["spec"].get("instances", 1)
+        primary = status.get("currentPrimary")
+        if (not primary or primary != status.get("targetPrimary")
+                or status.get("instances") != desired
+                or status.get("readyInstances") != desired
+                or not any(c["type"] == "Ready" and c["status"] == "True"
+                           for c in status.get("conditions", []))):
+            return False
+        pods = self.get(namespaced(workload["namespace"], "pods"))["items"]
+        ready = [pod for pod in pods if pod_ready(pod) and any(
+            ref.get("controller") and ref["uid"] == workload["uid"]
+            and ref["kind"] == "Cluster" and ref["apiVersion"] == "postgresql.cnpg.io/v1"
+            for ref in pod["metadata"].get("ownerReferences", []))]
+        return (len(ready) == desired
+                and primary in {pod["metadata"]["name"] for pod in ready})
 
     def initialize(self, daemonset, pods):
         """Snapshot a fully observed schedule before applying preferences."""

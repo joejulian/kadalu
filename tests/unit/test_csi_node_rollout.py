@@ -217,6 +217,76 @@ def preferences(server):
              if t["key"] == TAINT] for i in (1, 2)]
 
 
+def database_fixture(server):
+    """Model CNPG's direct pod ownership and asynchronous health status."""
+    path = "/apis/postgresql.cnpg.io/v1/namespaces/apps-example/clusters/database-example"
+    cluster = {
+        "metadata": {"uid": "database-uid", "generation": 1},
+        "spec": {"instances": 2},
+        "status": {"instances": 2, "readyInstances": 2,
+                   "conditions": ready_condition(),
+                   "currentPrimary": "app-worker-1", "targetPrimary": "app-worker-1"},
+    }
+    server.objects[path] = cluster
+    for index in (1, 2):
+        pod = server.objects[namespaced("apps-example", "pods", f"app-worker-{index}")]
+        pod["metadata"]["ownerReferences"] = [{
+            "controller": True, "apiVersion": "postgresql.cnpg.io/v1",
+            "kind": "Cluster", "name": "database-example", "uid": "database-uid"}]
+    return cluster
+
+
+def test_database_eviction_honors_budget_and_resumes_after_restart():
+    server = Server()
+    database_fixture(server)
+    server.pdb_blocked = True
+    rollout = server.rollout()
+    for _ in range(4):
+        assert rollout.step() is False
+    assert all(preferences(server))
+    assert not any(event[0] == "DELETE" for event in server.events)
+    server.now += 61
+    server.pdb_blocked = False
+    advance(server.rollout())
+    assert preferences(server) == [[], []]
+    assert len([event for event in server.events if event[0] == "DELETE"]) == 2
+    assert not any(event[1].startswith("/apis/postgresql.cnpg.io/")
+                   for event in server.events)
+
+
+@pytest.mark.parametrize("fault", ["counts", "condition", "switching", "missing-primary", "pod"])
+def test_database_recovery_requires_controller_and_actual_pod_health(fault):
+    server = Server()
+    cluster = database_fixture(server)
+    rollout = server.rollout()
+    pod = server.objects[namespaced("apps-example", "pods", "app-worker-1")]
+    workload = rollout.workload(pod)
+    assert rollout.workloads_ready([workload])
+    if fault == "counts":
+        cluster["status"]["readyInstances"] = 1
+    elif fault == "condition":
+        cluster["status"]["conditions"] = []
+    elif fault == "switching":
+        cluster["status"]["targetPrimary"] = "app-worker-2"
+    elif fault == "missing-primary":
+        cluster["status"].update(currentPrimary="missing", targetPrimary="missing")
+    else:
+        pod["status"]["conditions"] = []
+    assert not rollout.workloads_ready([workload])
+
+
+@pytest.mark.parametrize("field", ["uid", "generation"])
+def test_database_identity_or_spec_change_stops_maintenance(field):
+    server = Server()
+    cluster = database_fixture(server)
+    rollout = server.rollout()
+    workload = rollout.workload(server.objects[namespaced(
+        "apps-example", "pods", "app-worker-1")])
+    cluster["metadata"][field] = "replacement" if field == "uid" else 2
+    with pytest.raises(RuntimeError, match="replaced|specification changed"):
+        rollout.workloads_ready([workload])
+
+
 @pytest.mark.parametrize("kind,version", [
     ("Cluster", "database.example.invalid/v1"), ("Job", "batch/v1"),
     ("DaemonSet", "apps/v1"),
