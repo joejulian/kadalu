@@ -4,11 +4,9 @@ set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 render_dir="${RUNNER_TEMP:-/tmp}/kadalu-rendered"
-schema_base="https://raw.githubusercontent.com/yannh/kubernetes-json-schema"
-schema_commit="c8f4e61c63bc529749125ac566bccc6986e08d45"
-schema_template="{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}"
 schema_resource="{{.ResourceKind}}{{.KindSuffix}}.json"
-schema_location="${schema_base}/${schema_commit}/${schema_template}/${schema_resource}"
+schema_dir="${render_dir}-schemas"
+schema_location="${schema_dir}/${schema_resource}"
 
 mkdir -p "${render_dir}"
 
@@ -43,6 +41,15 @@ helm template kadalu "${repo_root}/helm/kadalu" \
 
 # The OpenShift SCC is not part of the Kubernetes OpenAPI schema. Every other
 # rendered object is validated strictly against the Kubernetes 1.36 schemas.
+# Fetch each pinned schema once, serially, before parallel validation. Network
+# failures retain a bounded retry budget; missing or invalid schemas still fail.
+python "${repo_root}/tests/ci/cache_kubernetes_schemas.py" "${schema_dir}" \
+  "${render_dir}/kadalu-kubernetes.yaml" \
+  "${render_dir}/kadalu-microk8s.yaml" \
+  "${render_dir}/kadalu-rke.yaml" \
+  "${render_dir}/kadalu-openshift.yaml" \
+  "${render_dir}/kadalu-runtime.yaml"
+
 kubeconform \
   -kubernetes-version 1.36.0 \
   -schema-location "${schema_location}" \
