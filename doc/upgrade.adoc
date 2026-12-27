@@ -32,6 +32,39 @@ The operator owns the CSI node and controller workloads. A separate
 
 == Upgrade node plugins safely
 
+=== Automatic node maintenance
+
+An operator image with automatic node maintenance supports the Helm value
+`operator.automaticNodeRollout=true`. This sets
+`KADALU_CSI_AUTOMATIC_NODE_ROLLOUT=true` and grants the required API permissions.
+The default keeps the manual maintenance procedure below.
+
+The operator records progress in the `kadalu-csi-rollout` ConfigMap. It applies
+the `kadalu.io/csi-upgrade-pending` taint with effect `PreferNoSchedule` to all
+pending nodes before the first eviction. Each completed node loses that taint
+after its storage and application checks pass.
+
+For each node, the operator:
+
+. Checks storage health and the readiness of affected workloads.
+. Cordons the node and evicts Kadalu volume consumers through the Eviction API.
+. Waits for consumers and their published mounts to disappear.
+. Replaces the CSI pod with graceful deletion and a UID precondition.
+. Checks the replacement pod, node readiness, and CSI registration.
+. Uncordons the node, waits for workload recovery, and checks storage health.
+. Removes its pending taint before advancing to the next node.
+
+Disruption budgets can hold an eviction. DaemonSet, Job, and unmanaged consumers
+require manual maintenance. Existing administrator cordons and taints remain
+under their original ownership. A failed gate stops node advancement.
+
+An operator restart resumes the journal after the previous lease expires.
+During a failed rollout, pending preferences remain. Nodes with an unready CSI
+replacement retain their maintenance cordon until recovery. The journal records
+the current phase and the type of the last failure.
+
+=== Manual node maintenance
+
 The node plugin intentionally uses the `OnDelete` update strategy. Replacing a
 node-plugin pod also terminates the Gluster FUSE clients running in that pod,
 so do not delete every node-plugin pod at once.

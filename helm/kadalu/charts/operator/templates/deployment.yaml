@@ -54,6 +54,8 @@ spec:
             periodSeconds: 5
             failureThreshold: 1
           env:
+            - name: KADALU_CSI_AUTOMATIC_NODE_ROLLOUT
+              value: {{ .Values.automaticNodeRollout | default false | quote }}
             - name: WATCH_NAMESPACE
               valueFrom:
                 fieldRef:

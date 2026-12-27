@@ -4,6 +4,23 @@ kind: ClusterRole
 metadata:
   name: kadalu-operator
 rules:
+{{- if .Values.automaticNodeRollout }}
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "update"]
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csinodes"]
+    verbs: ["get"]
+{{- end }}
   - apiGroups:
       - storage.k8s.io
     resources:
@@ -207,6 +224,11 @@ rules:
       - list
       - patch
       - update
+{{- if .Values.automaticNodeRollout }}
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["get", "list"]
+{{- end }}
 ---
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
